@@ -1,0 +1,19 @@
+{
+    "name": "nn-framework/nn-framework",
+    "description": "Lightweight neural network framework for PHP",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.0"
+    },
+    "autoload": {
+        "classmap": [
+            "core/",
+            "layers/",
+            "losses/",
+            "optimizers/",
+            "activations/",
+            "utils/"
+        ]
+    }
+}
