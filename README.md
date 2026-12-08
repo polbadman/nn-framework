@@ -15,6 +15,7 @@
 composer require nn-framework/nn-framework
 
 ## استفاده
+```php
 $model = new Model();
 $model->add(new Dense(2, 8));
 $model->add(new Activation('relu'));
@@ -49,7 +50,7 @@ for ($epoch = 1; $epoch <= 100; $epoch++) {
     $model->backward($gradOutput);
     $optimizer->step();
 }
-
+```
 ## مثال‌ها
 - examples/test_gates.php — AND, OR, XOR
 - examples/test_even_odd.php — تشخیص زوج/فرد
