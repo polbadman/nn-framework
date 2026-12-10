@@ -124,4 +124,39 @@ class Model
         echo "  Total parameters: " . count($this->parameters()) . "\n";
         echo "=====================\n";
     }
+    // ============================================================
+    // save: ذخیره‌ی وزن‌ها به فایل JSON
+    // ============================================================
+    public function save(string $file): void
+    {
+        $data = [];
+        foreach ($this->parameters() as $param) {
+            $data[] = $param->toArray();
+        }
+        file_put_contents($file, json_encode($data, JSON_PRETTY_PRINT));
+    }
+
+    // ============================================================
+    // loadWeights: بازیابی وزن‌ها از فایل JSON
+    // ============================================================
+    public function loadWeights(string $file): void
+    {
+        if (!file_exists($file)) {
+            throw new InvalidArgumentException("فایل مدل پیدا نشد: $file");
+        }
+
+        $data = json_decode(file_get_contents($file), true);
+        if (!is_array($data)) {
+            throw new InvalidArgumentException("فایل مدل معتبر نیست: $file");
+        }
+
+        $params = $this->parameters();
+        if (count($data) !== count($params)) {
+            throw new InvalidArgumentException("تعداد پارامترها با مدل هم‌خوان نیست");
+        }
+
+        foreach ($data as $i => $weights) {
+            $params[$i]->setData($weights);
+        }
+    }
 }

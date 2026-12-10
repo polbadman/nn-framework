@@ -1,0 +1,281 @@
+<?php
+/**
+ * mrbilit_product.php — محصول یکپارچه پیش‌بینی کنسل بلیط
+ * 
+ * حالت‌ها:
+ *   --mode=generate  → ساخت دیتاست مصنوعی
+ *   --mode=train     → آموزش مدل + ذخیره وزن‌ها
+ *   --mode=predict   → پیش‌بینی batch از فایل CSV
+ *   --mode=single    → پیش‌بینی تک مشتری
+ * 
+ * مثال:
+ *   php mrbilit_product.php --mode=generate --samples=5000
+ *   php mrbilit_product.php --mode=train
+ *   php mrbilit_product.php --mode=predict --input=data.csv --output=pred.csv
+ *   php mrbilit_product.php --mode=single --features=1,234,45,1,0,0,1,45,1,2
+ */
+
+require_once '../core/Tensor.php';
+require_once '../core/Parameter.php';
+require_once '../core/Module.php';
+require_once '../core/Model.php';
+require_once '../layers/Dense.php';
+require_once '../layers/Activation.php';
+require_once '../losses/Loss.php';
+require_once '../losses/CrossEntropy.php';
+require_once '../optimizers/Optimizer.php';
+require_once '../optimizers/Adam.php';
+require_once '../utils/DataLoader.php';
+require_once '../utils/Metrics.php';
+
+// ============================================================
+// ۱. پارس کردن آرگومان‌ها
+// ============================================================
+$options = [];
+for ($i = 1; $i < $argc; $i++) {
+    if (preg_match('/^--(\w+)=(.*)$/', $argv[$i], $m)) {
+        $options[$m[1]] = $m[2];
+    }
+}
+
+$mode = $options['mode'] ?? null;
+if (!$mode) {
+    echo "استفاده: php mrbilit_product.php --mode=<generate|train|predict|single>\n";
+    echo "  --mode=generate --samples=5000       ساخت دیتاست مصنوعی\n";
+    echo "  --mode=train                          آموزش مدل + ذخیره\n";
+    echo "  --mode=predict --input=data.csv --output=pred.csv\n";
+    echo "  --mode=single --features=...          پیش‌بینی تک مشتری\n";
+    exit(1);
+}
+
+// ============================================================
+// ۲. تنظیمات ثابت محصول (تخصصی برای کنسل بلیط)
+// ============================================================
+const FEATURE_COUNT = 10;
+const MODEL_FILE = 'mrbilit_model.json';
+const NORM_FILE = 'mrbilit_normalization.json';
+const TRAIN_FILE = 'mrbilit_synthetic.csv';
+
+// ساختار شبکه (تخصصی برای این مسئله)
+function buildModel(): Model {
+    $model = new Model();
+    $model->add(new Dense(10, 8));
+    $model->add(new Activation('relu'));
+    $model->add(new Dense(8, 1));
+    $model->add(new Activation('sigmoid'));
+    return $model;
+}
+
+// ============================================================
+// ۳. حالت generate: ساخت دیتاست مصنوعی
+// ============================================================
+if ($mode === 'generate') {
+    $samples = (int)($options['samples'] ?? 5000);
+    echo "=== ساخت دیتاست مصنوعی ($samples نمونه) ===\n";
+
+    $data = [];
+    for ($i = 0; $i < $samples; $i++) {
+        $male = mt_rand(0, 1);
+        $price = mt_rand(50, 500);
+        $coupon = mt_rand(0, 100);
+        $domestic = mt_rand(0, 1);
+        $vehicleType = mt_rand(0, 2);
+        $vehicleClass = mt_rand(0, 1);
+        $tripReason = mt_rand(0, 3);
+        $daysUntilTrip = mt_rand(1, 90);
+        $isWeekend = mt_rand(0, 1);
+        $prevCancellations = mt_rand(0, 5);
+
+        $score = 0.0;
+        $score += ($daysUntilTrip / 90) * 0.3;
+        $score += ($prevCancellations / 5) * 0.25;
+        $score += ($tripReason == 0 ? 0.2 : 0.0);
+        $score += ($tripReason == 2 ? -0.15 : 0.0);
+        $score += ($tripReason == 3 ? -0.2 : 0.0);
+        $score += ($isWeekend == 0 ? 0.1 : -0.05);
+        $score += ($coupon / 100) * -0.2;
+        $score += ($vehicleClass == 1 ? -0.1 : 0.0);
+        $score += ($domestic == 0 ? 0.1 : 0.0);
+        $score += (mt_rand(-10, 10) / 100);
+
+        $cancel = ($score > 0.45) ? 1 : 0;
+        $data[] = [$male, $price, $coupon, $domestic, $vehicleType,
+                   $vehicleClass, $tripReason, $daysUntilTrip, $isWeekend,
+                   $prevCancellations, $cancel];
+    }
+
+    $fp = fopen(TRAIN_FILE, 'w');
+    fputcsv($fp, ['Male', 'Price', 'CouponDiscount', 'Domestic', 'VehicleType',
+                  'VehicleClass', 'TripReason', 'DaysUntilTrip', 'IsWeekend',
+                  'PrevCancellations', 'Cancel']);
+    foreach ($data as $row) fputcsv($fp, $row);
+    fclose($fp);
+
+    $cancelCount = array_sum(array_column($data, 10));
+    echo "دیتاست ساخته شد: " . TRAIN_FILE . "\n";
+    echo "کنسل: $cancelCount (" . round($cancelCount / $samples * 100, 1) . "%)\n";
+    exit(0);
+}
+
+// ============================================================
+// ۴. حالت train: آموزش + ذخیره
+// ============================================================
+if ($mode === 'train') {
+    if (!file_exists(TRAIN_FILE)) {
+        die("دیتاست آموزش پیدا نشد: " . TRAIN_FILE . "\n" .
+            "اول با --mode=generate بساز.\n");
+    }
+
+    echo "=== آموزش مدل ===\n";
+    $dataset = [];
+    $handle = fopen(TRAIN_FILE, 'r');
+    $header = fgetcsv($handle);
+    while (($row = fgetcsv($handle)) !== false) {
+        $features = [];
+        for ($i = 0; $i < FEATURE_COUNT; $i++) $features[] = (float)$row[$i];
+        $target = (float)$row[FEATURE_COUNT];
+        $dataset[] = ['input' => new Tensor($features), 'target' => new Tensor([$target])];
+    }
+    fclose($handle);
+
+    $mins = []; $maxs = [];
+    for ($j = 0; $j < FEATURE_COUNT; $j++) {
+        $col = array_map(fn($s) => $s['input']->toArray()[$j], $dataset);
+        $mins[$j] = min($col); $maxs[$j] = max($col);
+    }
+    file_put_contents(NORM_FILE, json_encode(['mins' => $mins, 'maxs' => $maxs], JSON_PRETTY_PRINT));
+
+    foreach ($dataset as &$sample) {
+        $features = $sample['input']->toArray();
+        for ($j = 0; $j < FEATURE_COUNT; $j++) {
+            $range = $maxs[$j] - $mins[$j];
+            $features[$j] = $range > 0 ? ($features[$j] - $mins[$j]) / $range : 0.0;
+        }
+        $sample['input'] = new Tensor($features);
+    }
+    unset($sample);
+
+    shuffle($dataset);
+    $split = (int)(count($dataset) * 0.8);
+    $train = array_slice($dataset, 0, $split);
+
+    $model = buildModel();
+    $loss = new CrossEntropy();
+    $opt = new Adam($model->parameters(), 0.001);
+    $loader = new DataLoader($train, 32, true);
+
+    for ($epoch = 1; $epoch <= 100; $epoch++) {
+        $totalLoss = 0.0;
+        foreach ($loader->batches() as $batch) {
+            foreach ($batch as $sample) {
+                $opt->zeroGrad();
+                $pred = $model->forward($sample['input']);
+                $totalLoss += $loss->forward($pred, $sample['target']);
+                $gradOutput = $loss->backward();
+                $model->backward($gradOutput);
+                $opt->step();
+            }
+        }
+        if ($epoch % 20 == 0) {
+            echo "Epoch $epoch: loss = " . round($totalLoss / count($train), 6) . "\n";
+        }
+    }
+
+    $model->save(MODEL_FILE);
+    echo "\nمدل ذخیره شد: " . MODEL_FILE . "\n";
+    exit(0);
+}
+
+// ============================================================
+// ۵. حالت predict: پیش‌بینی batch
+// ============================================================
+if ($mode === 'predict') {
+    $inputFile = $options['input'] ?? null;
+    $outputFile = $options['output'] ?? 'predictions.csv';
+    if (!$inputFile) die("--input=data.csv لازمه\n");
+    if (!file_exists($inputFile)) die("فایل ورودی پیدا نشد: $inputFile\n");
+    if (!file_exists(MODEL_FILE)) die("فایل مدل پیدا نشد: " . MODEL_FILE . "\nاول --mode=train رو اجرا کن.\n");
+    if (!file_exists(NORM_FILE)) die("فایل نرمال‌سازی پیدا نشد: " . NORM_FILE . "\n");
+
+    $model = buildModel();
+    $model->loadWeights(MODEL_FILE);
+
+    $norm = json_decode(file_get_contents(NORM_FILE), true);
+    $mins = $norm['mins']; $maxs = $norm['maxs'];
+
+    $handle = fopen($inputFile, 'r');
+    $header = fgetcsv($handle);
+    $predictions = [];
+
+    while (($row = fgetcsv($handle)) !== false) {
+        $features = [];
+        for ($i = 0; $i < FEATURE_COUNT; $i++) $features[] = (float)$row[$i];
+
+        for ($j = 0; $j < FEATURE_COUNT; $j++) {
+            $range = $maxs[$j] - $mins[$j];
+            $features[$j] = $range > 0 ? ($features[$j] - $mins[$j]) / $range : 0.0;
+        }
+
+        $input = new Tensor($features);
+        $pred = $model->forward($input);
+        $predVal = $pred->get(0);
+        $predBin = $predVal >= 0.5 ? 1 : 0;
+
+        $predictions[] = array_merge($features, [round($predVal, 4), $predBin]);
+    }
+    fclose($handle);
+
+    $fp = fopen($outputFile, 'w');
+    fputcsv($fp, ['Male', 'Price', 'CouponDiscount', 'Domestic', 'VehicleType',
+                  'VehicleClass', 'TripReason', 'DaysUntilTrip', 'IsWeekend',
+                  'PrevCancellations', 'CancelProbability', 'CancelPrediction']);
+    foreach ($predictions as $p) fputcsv($fp, $p);
+    fclose($fp);
+
+    $total = count($predictions);
+    $cancelCount = array_sum(array_column($predictions, 11));
+    echo "=== پیش‌بینی batch ===\n";
+    echo "تعداد نمونه: $total\n";
+    echo "کنسل: $cancelCount (" . round($cancelCount / $total * 100, 1) . "%)\n";
+    echo "خروجی: $outputFile\n";
+    exit(0);
+}
+
+// ============================================================
+// ۶. حالت single: پیش‌بینی تک مشتری
+// ============================================================
+if ($mode === 'single') {
+    $featuresStr = $options['features'] ?? null;
+    if (!$featuresStr) die("--features=... لازمه (۱۰ عدد با کاما جدا شده)\n");
+    if (!file_exists(MODEL_FILE)) die("فایل مدل پیدا نشد: " . MODEL_FILE . "\nاول --mode=train رو اجرا کن.\n");
+    if (!file_exists(NORM_FILE)) die("فایل نرمال‌سازی پیدا نشد: " . NORM_FILE . "\n");
+
+    $features = array_map('floatval', explode(',', $featuresStr));
+    if (count($features) !== FEATURE_COUNT) {
+        die("تعداد ویژگی‌ها باید " . FEATURE_COUNT . " باشه (دادی: " . count($features) . ")\n");
+    }
+
+    $model = buildModel();
+    $model->loadWeights(MODEL_FILE);
+
+    $norm = json_decode(file_get_contents(NORM_FILE), true);
+    $mins = $norm['mins']; $maxs = $norm['maxs'];
+
+    for ($j = 0; $j < FEATURE_COUNT; $j++) {
+        $range = $maxs[$j] - $mins[$j];
+        $features[$j] = $range > 0 ? ($features[$j] - $mins[$j]) / $range : 0.0;
+    }
+
+    $input = new Tensor($features);
+    $pred = $model->forward($input);
+    $predVal = $pred->get(0);
+    $predBin = $predVal >= 0.5 ? 1 : 0;
+
+    echo "=== پیش‌بینی تک مشتری ===\n";
+    echo "احتمال کنسل: " . round($predVal * 100, 2) . "%\n";
+    echo "پیش‌بینی: " . ($predBin ? "کنسل می‌کند" : "کنسل نمی‌کند") . "\n";
+    echo "JSON: " . json_encode(['probability' => round($predVal, 4), 'cancel' => $predBin]) . "\n";
+    exit(0);
+}
+
+die("حالت ناشناخته: $mode\n");
