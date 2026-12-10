@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.2.0] - 2026-12-10
+
+### Added
+- `mrbilit_product.php` — نسخه ۲ با سه بهبود:
+  - **اعتبارسنجی ورودی**: نمایش ۱۰ ویژگی + محدوده + توضیح در `--mode=single`
+  - **معیار ارزیابی بعد از آموزش**: `Accuracy`, `Precision`, `Recall`, `F1-Score` روی test set
+  - **تحلیل همه‌فهم**: توضیح کامل چرا مدل احتمال X% داده (با ذکر دلایل هر ویژگی)
+- هشدار برای مقادیر خارج از محدوده‌ی آموزش (outlier detection)
+
+### Changed
+- `mrbilit_product.php` — راهنمای `--features` کامل‌تر شد
+- `mrbilit_product.php` — `--mode=train` حالا معیارهای ارزیابی را نمایش می‌دهد
+- `mrbilit_product.php` — `--mode=single` حالا تحلیل همه‌فهم ارائه می‌دهد
+
+### Fixed
+- رفع مشکل نمایش خطای نامفهوم در `--mode=single` (حالا راهنمای کامل)
+
 ## [1.1.0] - 2026-12-09
 
 ### Added
